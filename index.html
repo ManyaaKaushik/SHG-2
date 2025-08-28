@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Attendance Marking System</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            text-align: center;
+            background-color: #f0f0f0;
+        }
+        
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.5);
+            z-index: 1000;
+            opacity: 0;
+            transition: opacity 0.3s ease-in-out;
+        }
+        
+        .modal.show {
+            display: flex;
+            opacity: 1;
+        }
+        
+        .modal-content {
+            background-color: white;
+            padding: 30px;
+            border-radius: 10px;
+            position: relative;
+            margin: auto;
+            text-align: center;
+            transform: scale(0.7);
+            transition: transform 0.3s ease-in-out;
+        }
+        
+        .modal.show .modal-content {
+            transform: scale(1);
+        }
+        
+        .checkmark {
+            width: 80px;
+            height: 80px;
+            margin: 10% auto;
+            color: #4CAF50;
+            font-size: 80px;
+            line-height: 1;
+        }
+        
+        h1 {
+            color: #333;
+            margin-bottom: 20px;
+        }
+        
+        .subtitle {
+            color: #555;
+            margin-top: -10px;
+            margin-bottom: 20px;
+            font-size: 16px;
+        }
+        
+        button {
+            background-color: #4CAF50;
+            border: none;
+            color: white;
+            padding: 15px 32px;
+            text-align: center;
+            text-decoration: none;
+            display: inline-block;
+            font-size: 16px;
+            margin: 4px 2px;
+            cursor: pointer;
+            border-radius: 4px;
+            transition: background-color 0.3s;
+        }
+        
+        button:hover {
+            background-color: #45a049;
+        }
+        
+        #webcam-container {
+            margin: 20px auto;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        
+        #label-container {
+            margin-top: 20px;
+            padding: 10px;
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        }
+        
+        #label-container div {
+            margin: 10px 0;
+            padding: 8px;
+            background-color: #f8f9fa;
+            border-radius: 4px;
+            font-size: 16px;
+        }
+        
+        .status {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            margin: 10px 0 6px 0;
+            color: #333;
+            font-weight: 600;
+        }
+        
+        .status .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: #aaa;
+        }
+        
+        #hold-progress {
+            width: 100%;
+            max-width: 420px;
+            height: 14px;
+            background: #e9ecef;
+            margin: 8px auto 16px auto;
+            border-radius: 999px;
+            overflow: hidden;
+            box-shadow: inset 0 1px 2px rgba(0,0,0,0.06);
+        }
+        
+        #hold-progress-bar {
+            width: 0%;
+            height: 100%;
+            background: linear-gradient(90deg, #8bc34a, #4caf50);
+            transition: width 0.1s linear;
+        }
+        
+        #hold-progress-text {
+            font-size: 14px;
+            color: #333;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Attendance Marking System</h1>
+    <div class="subtitle">Show your hand gesture to mark your attendance</div>
+    <button type="button" onclick="init()">Start Attendance Camera</button>
+    <div id="webcam-container"></div>
+    <div id="label-container"></div>
+    <div class="status"><span class="dot" id="status-dot"></span><span id="status-text">Waiting for camera...</span></div>
+    <div id="hold-progress" aria-hidden="true">
+        <div id="hold-progress-bar"></div>
+    </div>
+    <div id="hold-progress-text"></div>
+    
+    <div class="modal" id="successModal">
+        <div class="modal-content">
+            <div class="checkmark">✓</div>
+            <h2>Attendance Marked Successfully!</h2>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+    <script type="text/javascript">
+        // More API functions here:
+        // https://github.com/googlecreativelab/teachablemachine-community/tree/master/libraries/image
+
+        // the link to your model provided by Teachable Machine export panel
+        const URL = "https://teachablemachine.withgoogle.com/models/URwND3FrF/";
+
+        let model, webcam, labelContainer, maxPredictions;
+        let namasteClassIndex = -1;
+        let holdStartTimestamp = null;
+        let isConfirming = false;
+        let isModalVisible = false;
+        let isInitialized = false;
+        const THRESHOLD = 1.0; // require exact 1.0 for strict hold
+        const STRICT_HOLD_MS = 3000; // 3 seconds continuous
+        const DETECTING_DELAY_MS = 500; // small pause before modal
+        const MODAL_DURATION_MS = 4000; // modal visible time
+        let inDetectingPhase = false;
+
+        // Load the image model and setup the webcam
+        async function init() {
+            if (isInitialized) return;
+            isInitialized = true;
+            const modelURL = URL + "model.json";
+            const metadataURL = URL + "metadata.json";
+
+            // load the model and metadata
+            // Refer to tmImage.loadFromFiles() in the API to support files from a file picker
+            // or files from your local hard drive
+            // Note: the pose library adds "tmImage" object to your window (window.tmImage)
+            model = await tmImage.load(modelURL, metadataURL);
+            maxPredictions = model.getTotalClasses();
+
+            // Convenience function to setup a webcam
+            const flip = true; // whether to flip the webcam
+            webcam = new tmImage.Webcam(200, 200, flip); // width, height, flip
+            await webcam.setup(); // request access to the webcam
+            await webcam.play();
+            window.requestAnimationFrame(loop);
+
+            // append elements to the DOM
+            document.getElementById("webcam-container").appendChild(webcam.canvas);
+            labelContainer = document.getElementById("label-container");
+            for (let i = 0; i < maxPredictions; i++) { // and class labels
+                labelContainer.appendChild(document.createElement("div"));
+            }
+            
+            // identify Recognised class index from metadata
+            const classes = model.getClassLabels();
+            namasteClassIndex = classes.findIndex(c => /recognized/i.test(c));
+            
+            const statusText = document.getElementById('status-text');
+            const statusDot = document.getElementById('status-dot');
+            statusText.textContent = 'Camera ready. ' + (namasteClassIndex >= 0 
+                ? 'Show a hand gesture to mark attendance'
+                : 'Show the target gesture to mark attendance');
+            statusDot.style.backgroundColor = '#17a2b8';
+        }
+
+        async function loop() {
+            webcam.update(); // update the webcam frame
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        // run the webcam image through the image model
+        async function predict() {
+            // predict can take in an image, video or canvas html element
+            const prediction = await model.predict(webcam.canvas);
+            for (let i = 0; i < maxPredictions; i++) {
+                const probability = prediction[i].probability;
+                const classPrediction =
+                    prediction[i].className + ": " + probability.toFixed(2);
+                labelContainer.childNodes[i].innerHTML = classPrediction;
+            }
+            
+            // Only use explicit Recognised class; add redundancy by ignoring if unavailable
+            if (namasteClassIndex < 0) {
+                const statusDot = document.getElementById('status-dot');
+                const statusText = document.getElementById('status-text');
+                const progressBar = document.getElementById('hold-progress-bar');
+                const progressText = document.getElementById('hold-progress-text');
+                statusDot.style.backgroundColor = '#aaa';
+                statusText.textContent = 'Recognised class not found in model.';
+                progressBar.style.width = '0%';
+                progressText.textContent = '';
+                return;
+            }
+            const namasteProb = prediction[namasteClassIndex].probability;
+            const now = performance.now();
+            const statusDot = document.getElementById('status-dot');
+            const statusText = document.getElementById('status-text');
+            const progressBar = document.getElementById('hold-progress-bar');
+            const progressText = document.getElementById('hold-progress-text');
+            
+            // Stage 1: require 1.00 (rounded to 2 decimals) for 3 seconds continuously
+            if (!isModalVisible && !inDetectingPhase) {
+                const isPerfectRounded = Math.round(namasteProb * 100) >= 100; // treats 0.9999 as 1.00
+                if (isPerfectRounded) {
+                    if (holdStartTimestamp === null) {
+                        holdStartTimestamp = now;
+                    }
+                    const elapsedMs = now - holdStartTimestamp;
+                    const progressPct = Math.min(100, Math.round((elapsedMs / STRICT_HOLD_MS) * 100));
+                    progressBar.style.width = progressPct + '%';
+                    const remainingMs = Math.max(0, STRICT_HOLD_MS - elapsedMs);
+                    progressText.textContent = `Hold steady (perfect): ${(remainingMs / 1000).toFixed(1)}s`;
+                    statusDot.style.backgroundColor = '#ffc107';
+                    statusText.textContent = 'Please hold the hand gesture steady...';
+                    
+                    if (elapsedMs >= STRICT_HOLD_MS) {
+                        // Stage 2: enter detecting phase briefly, then show modal
+                        inDetectingPhase = true;
+                        holdStartTimestamp = null;
+                        progressBar.style.width = '0%';
+                        progressText.textContent = '';
+                        statusDot.style.backgroundColor = '#17a2b8';
+                        statusText.textContent = 'Processing attendance...';
+                        
+                        setTimeout(() => {
+                            if (isModalVisible) return;
+                            const modal = document.getElementById('successModal');
+                            modal.classList.add('show');
+                            isModalVisible = true;
+                            statusDot.style.backgroundColor = '#4caf50';
+                            statusText.textContent = 'Attendance recorded!';
+                            
+                            setTimeout(() => {
+                                modal.classList.remove('show');
+                                isModalVisible = false;
+                                inDetectingPhase = false;
+                                statusDot.style.backgroundColor = '#aaa';
+                                statusText.textContent = 'Show a hand gesture to mark attendance';
+                            }, MODAL_DURATION_MS);
+                        }, DETECTING_DELAY_MS);
+                    }
+                } else {
+                    // Reset immediately on any dip below perfect
+                    holdStartTimestamp = null;
+                    progressBar.style.width = '0%';
+                    progressText.textContent = '';
+                    statusDot.style.backgroundColor = '#aaa';
+                    statusText.textContent = 'Show a hand gesture to mark attendance';
+                }
+            }
+        }
+    </script>
+</body>
+</html>
